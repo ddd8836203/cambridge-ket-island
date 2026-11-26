@@ -735,12 +735,19 @@ window.syncFromCloud = async function(accountId, notify = false) {
     const remoteData = await res.json();
 
     const localData = AccountManager.loadAccount(accId);
-    const mergedData = mergeAccountData(localData, remoteData);
-
+    ketIsCloudSyncing = true;
+    let mergedData;
     try {
-      localStorage.setItem(`ket_prep_v1_${accId}`, JSON.stringify(mergedData));
-    } catch (e) {
-      console.warn('LocalStorage 存檔失敗:', e);
+      mergedData = mergeAccountData(localData, remoteData);
+
+      try {
+        localStorage.setItem(`ket_prep_v1_${accId}`, JSON.stringify(mergedData));
+      } catch (e) {
+        console.warn('LocalStorage 存檔失敗:', e);
+      }
+      seedKetLoggedErrors(accId, mergedData.netErrors);
+    } finally {
+      ketIsCloudSyncing = false;
     }
 
     // 唯有雲端仍為無新重置戳記之舊資料時才主动回寫覆蓋，避免新設備清空既有合法進度
@@ -761,6 +768,7 @@ window.syncFromCloud = async function(accountId, notify = false) {
       VisualFX.burstParticles(window.innerWidth / 2, window.innerHeight / 2, '☁️ 雲端雙向同步完成！');
     }
   } catch (err) {
+    ketIsCloudSyncing = false;
     console.warn('雲端同步跳過 (離線或網絡受限):', err.message);
     updateSyncStatus('offline', '本機離線模式');
     if (notify) {
@@ -839,8 +847,113 @@ window.toggleMobileDrawer = function(drawerId) {
 };
 
 // =============================================================================
-// 四、4 帳號獨立沙盒狀態管理 (AccountManager)
+// 四、4 帳號獨立沙盒狀態管理 (AccountManager) + AI 時間戳流水帳 (ket_prep_v1_logs)
 // =============================================================================
+const ketLastLoggedErrorTs = {};
+let ketIsCloudSyncing = false;
+
+function getKetErrorTsValue(errItem) {
+  if (!errItem || typeof errItem !== 'object') return 0;
+  const ts = Number(errItem.timestamp);
+  if (Number.isFinite(ts) && ts > 0) return ts;
+  if (errItem.lastUpdated) {
+    const parsed = Date.parse(errItem.lastUpdated);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return 0;
+}
+
+function seedKetLoggedErrors(accountId, netErrors) {
+  if (!accountId) return;
+  const map = {};
+  if (netErrors && typeof netErrors === 'object') {
+    Object.keys(netErrors).forEach(k => {
+      const it = netErrors[k];
+      if (!it || typeof it !== 'object') return;
+      map[k] = {
+        ts: getKetErrorTsValue(it),
+        count: Number(it.count) || 0
+      };
+    });
+  }
+  ketLastLoggedErrorTs[accountId] = map;
+}
+
+async function pushKetSlimLog(item, isCorrect, accountIdOverride) {
+  const accId = accountIdOverride || (typeof AppState !== 'undefined' && AppState.currentAccount) || 'rex';
+  if (!item || !accId) return;
+
+  const qId = String(item.id || item.code || '').trim();
+  if (!qId) return;
+
+  const rawTs = Number(item.ts || item.timestamp) || (item.lastUpdated ? Date.parse(item.lastUpdated) : 0);
+  const nowTs = (Number.isFinite(rawTs) && rawTs > 1000000000000) ? rawTs : Date.now();
+  const nowStr = (window.AIExportCore && typeof window.AIExportCore.formatTaipeiTime === 'function')
+    ? window.AIExportCore.formatTaipeiTime(nowTs)
+    : new Date(nowTs).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei', hour12: false });
+
+  const entry = (window.AIExportCore && typeof window.AIExportCore.createSlimLogEntry === 'function')
+    ? window.AIExportCore.createSlimLogEntry({
+        ts: nowTs,
+        t: nowStr,
+        subj: 'ket',
+        id: qId,
+        unit: String(item.unit || item.unitId || item.unitLabel || ''),
+        cat: String(item.cat || item.ketPartName || item.ketPart || item.itemType || item.type || ''),
+        q: String(item.q || item.prompt || item.title || qId),
+        opts: String(item.opts || ''),
+        correct: String(item.correct || item.correctAnswer || ''),
+        ans: String(item.ans || item.wrongAnswer || (isCorrect ? '答對' : '答錯')),
+        res: isCorrect ? 'ok' : 'bad',
+        sec: Number(item.sec || 1) || 1,
+        trap: String(item.trap || item.rule || ''),
+        concept: String(item.concept || '')
+      })
+    : {
+        v: 2,
+        ts: nowTs,
+        t: nowStr,
+        subj: 'ket',
+        id: qId,
+        unit: String(item.unit || item.unitId || item.unitLabel || ''),
+        cat: String(item.cat || item.ketPartName || item.ketPart || item.itemType || item.type || ''),
+        q: String(item.q || item.prompt || item.title || qId),
+        opts: String(item.opts || ''),
+        correct: String(item.correct || item.correctAnswer || ''),
+        ans: String(item.ans || item.wrongAnswer || (isCorrect ? '答對' : '答錯')),
+        res: isCorrect ? 'ok' : 'bad',
+        sec: Number(item.sec || 1) || 1,
+        trap: String(item.trap || item.rule || ''),
+        concept: String(item.concept || '')
+      };
+
+  const storageKey = `ket_prep_v1_recent_logs_${accId}`;
+  if (window.AIExportCore && typeof window.AIExportCore.saveLocalAnswerLog === 'function') {
+    window.AIExportCore.saveLocalAnswerLog(storageKey, entry, 300);
+  } else {
+    try {
+      const raw = localStorage.getItem(storageKey) || '[]';
+      const arr = JSON.parse(raw);
+      const list = Array.isArray(arr) ? arr : [];
+      list.unshift(entry);
+      if (list.length > 300) list.length = 300;
+      localStorage.setItem(storageKey, JSON.stringify(list));
+    } catch (e) {}
+  }
+
+  const safeId = qId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const logKey = `${nowTs}_${safeId}`;
+  try {
+    await fetch(`${DEFAULT_FIREBASE_DB_URL}/ket_prep_v1_logs/${accId}/${logKey}.json`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(entry)
+    });
+  } catch (e) {
+    // 離線靜默容錯
+  }
+}
+
 const AccountManager = (() => {
   const STORAGE_PREFIX = 'ket_prep_v1_';
 
@@ -879,6 +992,7 @@ const AccountManager = (() => {
         const fresh = createInitialAccountData(accountId);
         localStorage.setItem(resetFlagKey, LAUNCH_RESET_EPOCH);
         localStorage.setItem(getStorageKey(accountId), JSON.stringify(fresh));
+        seedKetLoggedErrors(accountId, fresh.netErrors);
         return fresh;
       }
 
@@ -889,9 +1003,11 @@ const AccountManager = (() => {
           const fresh = createInitialAccountData(accountId);
           localStorage.setItem(resetFlagKey, LAUNCH_RESET_EPOCH);
           localStorage.setItem(getStorageKey(accountId), JSON.stringify(fresh));
+          seedKetLoggedErrors(accountId, fresh.netErrors);
           return fresh;
         }
         data.questionStats = data.questionStats || {};
+        seedKetLoggedErrors(accountId, data.netErrors);
         return data;
       }
     } catch (e) {
@@ -902,12 +1018,45 @@ const AccountManager = (() => {
       try { localStorage.setItem(resetFlagKey, LAUNCH_RESET_EPOCH); } catch (e) {}
     }
     saveAccount(accountId, initial, { skipCloudPush: true });
+    seedKetLoggedErrors(accountId, initial.netErrors);
     return initial;
   }
 
   function saveAccount(accountId, data, { skipCloudPush = false } = {}) {
     try {
       localStorage.setItem(getStorageKey(accountId), JSON.stringify(data));
+      if (
+        typeof AppState !== 'undefined' &&
+        accountId === AppState.currentAccount &&
+        !skipCloudPush &&
+        !ketIsCloudSyncing
+      ) {
+        if (!ketLastLoggedErrorTs[accountId]) ketLastLoggedErrorTs[accountId] = {};
+        const seenMap = ketLastLoggedErrorTs[accountId];
+        const netErrors = (data && data.netErrors) || {};
+
+        Object.keys(netErrors).forEach(errKey => {
+          const item = netErrors[errKey];
+          if (!item || typeof item !== 'object') return;
+          const itemTs = getKetErrorTsValue(item);
+          const itemCnt = Number(item.count) || 0;
+          const prev = seenMap[errKey];
+          const isNewOrUpdatedErr = (!prev && itemCnt > 0) ||
+            (prev && (itemCnt > prev.count || (itemCnt > 0 && itemTs > prev.ts && itemCnt >= prev.count)));
+
+          if (isNewOrUpdatedErr) {
+            const logTs = (itemTs > 0 && (!prev || itemTs > prev.ts)) ? itemTs : Date.now();
+            pushKetSlimLog(Object.assign({}, item, { id: item.id || errKey, ts: logTs }), false, accountId);
+            seenMap[errKey] = { ts: logTs, count: itemCnt };
+          } else {
+            seenMap[errKey] = { ts: itemTs, count: itemCnt };
+          }
+        });
+
+        Object.keys(seenMap).forEach(k => {
+          if (!netErrors[k]) delete seenMap[k];
+        });
+      }
       // Phase 6: 自動推送至 Firebase 雲端 (防抖 600ms)
       if (!skipCloudPush) {
         pushToCloud(accountId);
@@ -919,6 +1068,10 @@ const AccountManager = (() => {
 
   function resetAccount(accountId) {
     const fresh = createInitialAccountData(accountId);
+    ketLastLoggedErrorTs[accountId] = {};
+    try {
+      localStorage.removeItem(`ket_prep_v1_recent_logs_${accountId}`);
+    } catch (e) {}
     saveAccount(accountId, fresh);
     return fresh;
   }
@@ -6160,12 +6313,13 @@ function recordArenaQuestionResult(code, isCorrect, wrongAnswer, correctAnswer, 
   const q = bank && Array.isArray(bank.questions) ? bank.questions.find(item => item.code === code) : null;
 
   const stat = acc.questionStats[code];
+  const nowTs = Date.now();
   if (isCorrect) {
     stat.ok += 1;
     // 消減錯題本中的紅點
     if (acc.netErrors && acc.netErrors[code] && acc.netErrors[code].count > 0) {
       acc.netErrors[code].count = Math.max(0, acc.netErrors[code].count - 1);
-      acc.netErrors[code].timestamp = Date.now();
+      acc.netErrors[code].timestamp = nowTs;
     }
   } else {
     stat.err += 1;
@@ -6183,13 +6337,40 @@ function recordArenaQuestionResult(code, isCorrect, wrongAnswer, correctAnswer, 
       wrongAnswer: wrongAnswer || '選錯',
       correctAnswer: correctAnswer || '',
       rule: explanation || '請詳閱四維度解題邏輯',
-      timestamp: Date.now(),
-      lastUpdated: new Date().toISOString()
+      timestamp: nowTs,
+      lastUpdated: new Date(nowTs).toISOString()
     };
   }
 
   stat.net = stat.err - stat.ok;
-  stat.lastAt = Date.now();
+  stat.lastAt = nowTs;
+
+  const optsStr = q && Array.isArray(q.options)
+    ? q.options.map(o => `${o.key}. ${o.text}${o.key === q.answer ? '*' : ''}`).join(' | ')
+    : (correctAnswer ? `正解: ${correctAnswer}` : '');
+  const arenaLogItem = {
+    id: code,
+    ts: nowTs,
+    unit: q ? (q.unitLabel || q.unitId || 'u1') : 'u1',
+    cat: q ? (q.ketPartName || q.ketPart || q.section || 'ket_exam') : 'ket_exam',
+    q: q ? [q.passageTitle, q.prompt].filter(Boolean).join(' — ') : code,
+    opts: optsStr,
+    correct: Array.isArray(correctAnswer) ? correctAnswer.join(' / ') : String(correctAnswer || (q && q.answer) || ''),
+    ans: isCorrect ? String(correctAnswer || '答對') : String(wrongAnswer || '選錯'),
+    trap: String(explanation || (q && q.explanation && q.explanation.correctReason) || ''),
+    concept: q && q.explanation && q.explanation.examPurpose ? q.explanation.examPurpose : ''
+  };
+  pushKetSlimLog(arenaLogItem, isCorrect, AppState.currentAccount);
+
+  if (!ketLastLoggedErrorTs[AppState.currentAccount]) {
+    ketLastLoggedErrorTs[AppState.currentAccount] = {};
+  }
+  if (acc.netErrors && acc.netErrors[code]) {
+    ketLastLoggedErrorTs[AppState.currentAccount][code] = {
+      ts: getKetErrorTsValue(acc.netErrors[code]),
+      count: Number(acc.netErrors[code].count) || 0
+    };
+  }
 
   AccountManager.saveAccount(AppState.currentAccount, acc);
   updateHeaderDisplay();
@@ -6571,6 +6752,108 @@ function escapeJsStr(str) {
   if (!str) return '';
   return str.replace(/'/g, "\\'").replace(/"/g, '&quot;');
 }
+
+window.openKetAiExportModal = function() {
+  if (!window.AIExportCore || typeof window.AIExportCore.openExportModal !== 'function') {
+    alert('⚠️ AI 匯出核心尚未載入，請重新整理頁面');
+    return;
+  }
+
+  const accId = AppState.currentAccount || 'rex';
+  const acc = AppState.accountData || AccountManager.loadAccount(accId);
+  const netErrors = acc.netErrors || {};
+  const questionStats = acc.questionStats || {};
+
+  const allQuestionsMap = {};
+  const bank = window.KET_EXAM_BANK;
+  if (bank && Array.isArray(bank.questions)) {
+    bank.questions.forEach(q => {
+      if (!q || !q.code) return;
+      const optsStr = Array.isArray(q.options)
+        ? q.options.map(o => `${o.key}. ${o.text}${o.key === q.answer ? '*' : ''}`).join(' | ')
+        : (q.answer ? `填空正解: ${Array.isArray(q.answer) ? q.answer.join(' / ') : q.answer}` : '');
+      const plainPassage = q.passageHtml
+        ? String(q.passageHtml).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
+        : '';
+      allQuestionsMap[q.code] = {
+        id: q.code,
+        unit: q.unitLabel || q.unitId || '綜合單元',
+        cat: q.ketPartName || q.ketPart || q.section || '',
+        q: [q.passageTitle, q.prompt].filter(Boolean).join(' — '),
+        opts: optsStr,
+        correct: Array.isArray(q.answer) ? q.answer.join(' / ') : String(q.answer || ''),
+        trap: (q.explanation && q.explanation.correctReason) ? q.explanation.correctReason : '',
+        concept: (q.explanation && q.explanation.examPurpose) ? q.explanation.examPurpose : '',
+        passage: plainPassage
+      };
+    });
+  }
+
+  Object.keys(netErrors).forEach(k => {
+    const err = netErrors[k];
+    if (!err || allQuestionsMap[k]) return;
+    allQuestionsMap[k] = {
+      id: k,
+      unit: err.unit || err.unitId || '綜合單元',
+      cat: err.itemType || err.type || '',
+      q: err.prompt || err.title || k,
+      opts: '',
+      correct: err.correctAnswer || '',
+      trap: err.rule || '',
+      concept: err.title || ''
+    };
+  });
+
+  const errorBookIds = Object.keys(netErrors).filter(k => netErrors[k] && Number(netErrors[k].count) > 0);
+  const errorCounts = {};
+  Object.keys(netErrors).forEach(k => {
+    if (netErrors[k] && Number(netErrors[k].count) > 0) {
+      errorCounts[k] = Number(netErrors[k].count);
+    }
+  });
+  Object.keys(questionStats).forEach(code => {
+    const stErr = Number(questionStats[code] && questionStats[code].err) || 0;
+    if (stErr > 0) {
+      errorCounts[code] = Math.max(errorCounts[code] || 0, stErr);
+    }
+  });
+
+  let localLogs = [];
+  try {
+    const raw = localStorage.getItem(`ket_prep_v1_recent_logs_${accId}`) || '[]';
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) localLogs = parsed;
+  } catch (e) {}
+
+  const prof = (typeof ACCOUNT_LOGIN_PROFILES !== 'undefined' && ACCOUNT_LOGIN_PROFILES[accId]) || {};
+  const accMeta = (window.KET_DATA && window.KET_DATA.meta && Array.isArray(window.KET_DATA.meta.accounts))
+    ? window.KET_DATA.meta.accounts.find(a => a.id === accId)
+    : null;
+  const userObj = {
+    id: accId,
+    name: (accMeta && accMeta.name) || prof.label || accId,
+    role: (accId === 'rex' || accId === 'hugo') ? '正式考生' : '測試沙盒'
+  };
+
+  window.AIExportCore.openExportModal({
+    subjectKey: 'ket',
+    dbUrl: DEFAULT_FIREBASE_DB_URL,
+    logsNode: 'ket_prep_v1_logs',
+    uid: accId,
+    user: userObj,
+    supportsSlow: false,
+    allQuestionsMap,
+    errorBookIds,
+    errorCounts,
+    localLogs,
+    onToast: (msg) => {
+      if (typeof VisualFX !== 'undefined' && typeof VisualFX.burstParticles === 'function') {
+        VisualFX.burstParticles(window.innerWidth / 2, 110, msg);
+      }
+    },
+    downloadFilenamePrefix: 'KET英檢AI練習'
+  });
+};
 
 // 啟動應用
 if (typeof document !== 'undefined') {

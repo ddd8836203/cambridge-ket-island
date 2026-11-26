@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <title>🏝️ 動森 KET 13盾衝刺島 (Cambridge A2 Key for Schools)</title>
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=20261126_2">
 </head>
 <body class="layout-ipad-102">
   <!-- 粒子特效層 -->
@@ -83,6 +83,7 @@
           <span id="cloud-sync-status-icon">🟢</span>
           <span id="cloud-sync-status-text">已同步</span>
         </button>
+        <button class="ac-btn-icon" id="nav-export" title="匯出錯題給 AI (Gemini Canvas)" onclick="openKetAiExportModal()">📤 AI</button>
 
         <!-- 5 段字級縮放控制 -->
         <div class="font-scale-controls">
@@ -290,8 +291,9 @@
   </div>
 
   <!-- 資料庫與主程式碼 -->
-  <script src="data/ket_u1_u3.js"></script>
-  <script src="data/ket_exam_bank.js"></script>
-  <script src="app.js"></script>
+  <script src="data/ket_u1_u3.js?v=20261126_2"></script>
+  <script src="data/ket_exam_bank.js?v=20261126_2"></script>
+  <script src="ai_export_core.js?v=20261126_2"></script>
+  <script src="app.js?v=20261126_2"></script>
 </body>
 </html>

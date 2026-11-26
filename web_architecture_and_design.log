@@ -3,8 +3,8 @@
 ⚡ 0. 當下狀態快照 (TL;DR Current Snapshot)
 --------------------------------------------------------------------------------
 - 建立日期：2026-11-12
-- 最後更新：2026-11-14
-- 當前狀態：Phase A ~ G 完工並已推送 GitHub Pages（含 **iPhone Safari/Chrome TTS 強制 Playback 解鎖 + 同步佇列** 與 **進場強制選帳號・密碼驗證閘門 (`#ac-login-modal`)**，通過全套回歸驗收）
+- 最後更新：2026-11-26
+- 當前狀態：Phase A ~ G 完工並已推送 GitHub Pages（含 **iPhone Safari/Chrome TTS 強制 Playback 解鎖 + 同步佇列**、**進場強制選帳號・密碼驗證閘門 (`#ac-login-modal`)** 與 **統一 AI 匯出核心 `ai_export_core.js` / `#nav-export` 彈窗 / `/ket_prep_v1_logs` 逐題寫入**，資源版號 `?v=20261126_2`）
 - 線上網址 (GitHub Pages)：https://ddd8836203.github.io/cambridge-ket-island/
 - GitHub 倉庫：https://github.com/ddd8836203/cambridge-ket-island
 - 適用對象：Rex (6年級)、Hugo (5年級)、維護 AI Agent、英語教學人員
@@ -38,6 +38,7 @@
 - [#ARCH-11] 全單元 14 Part 零缺口標準化與平行分片出題架構：將原本跨單元分散的 14 個 KET 官方考科補齊至 Unit 1/2/3 每單元皆滿 14 Part，消滅切換單元後出現大量「0」膠囊之空洞體驗。
 - [#ARCH-12] Cambridge 官方全真 A4 考卷編排與同篇文本去重合併演算法：按 `ketPart` + 非空 `passageTitle` 將共享文章與圖片合併置頂印出一次，杜絕 5–7 題重複印出同一篇文章，並在學生空白卷徹底屏蔽答案、四維詳解與聽力稿。
 - [#WHY-13] iPhone WebKit 靜音撥片繞過 / 語音防吞音 (`TTSEngine`) 與進場選帳號密碼閘門設計原因：修正 `touchstart` 假解鎖、強制 `playback` 音訊通道與同步佇列以解決 iPhone 無聲問題，並透過進場與頂部切換帳號密碼檢查防止混用帳號及新設備歸零蓋寫雲端。
+- [#SPEC-AI-EXPORT] 統一「匯出給 AI（Gemini Canvas 4D 互動網頁）」與做法 B+ `*_logs` 時間紀錄規格：透過共用核心 `ai_export_core.js` 支援時間區間篩選、逐題勾選、自動分卷/整份切換與雲端 `$key` 按需拉取。
 
 ================================================================================
 📖 二、單一真實來源細節 (Single-Source Detailed Specifications)
@@ -296,3 +297,13 @@ window.KET_DATA = {
 - **進場選帳號・大小寫不限密碼閘門 (`#ac-login-modal`) 與跨設備安全同步**：
   1. 每次開頁／重整於 `initApp()` 強制顯示 `#ac-login-modal`（`@media print` 自動隱藏）；`rex` / `hugo` 密碼預設為不限大小寫之英文帳號名稱（`.trim().toLowerCase()` 比對），`test1` / `test2` 免密碼直接進入；頂部膠囊切換回 `rex` / `hugo` 時同樣觸發密碼檢查，且切換帳號自動清空前一位考生的畫面暫存（`arenaUserAnswers` 等）。
   2. 修正 `AccountManager.loadAccount()` 不主動 `pushToCloud()` 歸零預設值，確保 Rex/Hugo 於新裝置初次登入時能先透過 `syncFromCloud()` 拉取雲端既有成績，不因新設備無本機快取而覆寫 Firebase。
+
+---
+
+### [#SPEC-AI-EXPORT] 統一「匯出給 AI（Gemini Canvas 4D 互動網頁）」與做法 B+ `*_logs` 時間紀錄規格
+- **共用核心與版號**：`index.html` 引入 `ai_export_core.js`，並將靜態資源（`style.css`、`data/ket_u1_u3.js`、`data/ket_exam_bank.js`、`ai_export_core.js`、`app.js`）防快取版號推進至 `?v=20261126_2`。
+- **專案配置**：
+  - `subjectKey`: `'ket'`
+  - `logsNode`: `'ket_prep_v1_logs'`
+  - 入口函式：頂部 `#nav-export` 按鈕綁定 `openKetAiExportModal()`，組裝全題庫與錯題後呼叫 `window.AIExportCore.openExportModal(...)` 彈窗。
+- **`/ket_prep_v1_logs` 逐題寫入與按需拉取**：`app.js` 逐題作答時除透過 `AIExportCore.saveLocalAnswerLog` 寫入本機 `ket_prep_v1_recent_logs_{accId}`（上限 300 筆）外，亦即時 `PUT` 至 Firebase `/ket_prep_v1_logs/{accId}/{ts}_{safeId}.json`；彈窗支援時間區間篩選、逐題勾選、自動分卷/整份切換及雲端 `$key` 按需拉取。
